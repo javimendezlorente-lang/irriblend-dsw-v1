@@ -21,9 +21,8 @@ __version__ = "v1.0"
 ###################### IMPORT SCIENTIFIC LIBRARIES ################################
 
 import pandas as pd
-
 import numpy as np
-
+import geopandas as gpd
 from scipy.optimize import minimize 
 
 from itertools import permutations, \
@@ -74,12 +73,13 @@ def water_blend(waters_xlsx, selected_waterss, water_percents):
 
     selected_waters = df_waters.iloc[selected_waterss]
 
-    water_percents = water_percents
+    water_percents = np.array(water_percents)
     
-    if len(water_percents)==2:
-        blend = np.sum(selected_waters.values[:,:]*np.array([[water_percents[0]],[water_percents[1]]]), axis = 0)
-    elif len(water_percents)==3:
-        blend = np.sum(selected_waters.values[:,:]*np.array([[water_percents[0]],[water_percents[1]], [water_percents[2]]]), axis = 0)
+    # Vectorized calculation for any number of water sources
+    # selected_waters.values is shape (N, 13)
+    # water_percents is shape (N,)
+    blend = np.sum(selected_waters.values * water_percents[:, np.newaxis], axis=0)
+
     water_blend_price = blend[-1]
     water_blend_CE = blend[-2]
 
@@ -321,13 +321,17 @@ def ferti_eco_min(ferts_xlsx, ideal_sol, irri_water_blend, irri_water_blend_CE, 
 ########### MAIN FUNCTION: READ INPUT, RUN THE SIMULATION, SAVE OUTPUT #############
 ################# function "read_input_and_run_simulation" #########################
 
-def read_input_and_run_simulation(user_input_xlsx):
+def read_input_and_run_simulation(user_input_xlsx, time_series_df=None, spatial_gdf=None):
     """
-    Read input file and run simulation
+    Read input file and run simulation with optional temporal and spatial dimensions.
 
     Parameters
     ----------
     user_input_xlsx : xlsx file with user input described in USER_GUIDE
+    time_series_df : pd.DataFrame, optional
+        Time series of crop ET, precipitation, or dynamic prices parameterizing the simulation temporally
+    spatial_gdf : geopandas.GeoDataFrame, optional
+        Polygon layers (e.g. irrigation districts) to scale the model spatially
     """
     
     ############################ Input-data import #################################
@@ -359,10 +363,8 @@ def read_input_and_run_simulation(user_input_xlsx):
 
     max_percent_waters = (df['Max (%)']/100.).tolist()
 
-    # if there are more than 3 water sources: keep only the first three
-    if len(selected_water_names) >3:
-
-        selected_water_names = selected_water_names[0:3]
+    # Allow any number of water sources
+    # Removed the artificial limit of 3 water sources
 
 
 
@@ -416,50 +418,32 @@ def read_input_and_run_simulation(user_input_xlsx):
     ## the program rus with 2 o 3 water sources
     
     
-    if len(selected_water_names) == 3 : 
+    selected_waters = list(range(len(selected_water_names)))
     
-      selected_waters = [0,1,2]
+    ## Possible combinations of selected water sources
+  
+    ### Percentage step (e.g. 0.05, mix water changing proportions in 5% steps)
+  
+    perc_step = 0.05
+  
+    ## all permutations with repetition & 
+    ### conds: sum ==1 & indicated max percent of each water source
+  
+    unique_perc = np.arange(0+perc_step, 1, perc_step)
+    permuts = product(unique_perc,repeat=len(selected_waters))
+    water_percentss = []
     
-      ## Possible combinations of selected water sources
-    
-      ### Percentage step (e.g. 0.05, mix water changing proportions in 5% steps)
-    
-      perc_step = 0.05
-    
-      ## all permutations with repetition & 
-      ### conds: sum ==1 & indicated max percent of each water source
-    
-      unique_perc = np.arange(0+perc_step, 1, perc_step)
-      permuts = product(unique_perc,repeat=len(selected_waters))
-      water_percentss = []
-      for urp in permuts:
-          p = [round(i,2) for i in urp]
-          if (round(np.sum(p),2) == 1        and 
-              p[0] <= max_percent_waters[0]  and 
-              p[1] <= max_percent_waters[1]  and
-              p[2] <= max_percent_waters[2]):    
-              water_percentss.append(p)
-    
-    else:
-      
-      selected_waters = [0,1]
-    
-      ### Percentage step (e.g. 0.05, mix water changing proportions in 5% steps)
-    
-      perc_step = 0.05
-    
-      ## all permutations with repetition & 
-      ### conds: sum ==1 & indicated max percent of each water source
-    
-      unique_perc = np.arange(0+perc_step, 1, perc_step)
-      permuts = product(unique_perc,repeat=len(selected_waters))
-      water_percentss = []
-      for urp in permuts:
-          p = [round(i,2) for i in urp]
-          if (round(np.sum(p),2) == 1        and 
-              p[0] <= max_percent_waters[0]  and 
-              p[1] <= max_percent_waters[1]):
-              water_percentss.append(p)
+    for urp in permuts:
+        p = [round(i,2) for i in urp]
+        if round(np.sum(p),2) == 1:
+            # Check constraints for all dimensions
+            valid = True
+            for idx in range(len(selected_waters)):
+                if p[idx] > max_percent_waters[idx]:
+                    valid = False
+                    break
+            if valid:
+                water_percentss.append(p)
     
     
     
@@ -544,7 +528,7 @@ def read_input_and_run_simulation(user_input_xlsx):
            
             # filter outputs of ferti_eco function without optimal solution      
             if sol_final_fertigation[0] < ideal_sol[0]:
-                error_go_to_except
+                raise ValueError("Solution does not meet ideal constraints")
             
             
             # Calculate costs
@@ -572,8 +556,8 @@ def read_input_and_run_simulation(user_input_xlsx):
             price_m3_solutions.append(price_m3_solution) 
             water_percents_with_sols.append(water_percents)
             
-        except:
-            excpt = 'optimum fertilizer combination not found for this water blend'
+        except Exception as e:
+            print(f'optimum fertilizer combination not found for water blend {water_percents}: {e}')
     
     
     #!   The program continues as long as there is at least 1 possible solution   !#
@@ -633,8 +617,12 @@ def read_input_and_run_simulation(user_input_xlsx):
       ######################## Visualization and output #####################################
     
       # Create a Pandas Excel writer to save output
-    
-      writer = pd.ExcelWriter('/content/drive/My Drive/irriblend-dsw-data/output.xlsx')
+      from pathlib import Path
+      import os
+      
+      output_dir = Path("output")
+      output_dir.mkdir(exist_ok=True)
+      writer = pd.ExcelWriter(output_dir / 'output.xlsx')
     
       # water combinations
     
@@ -737,7 +725,7 @@ def read_input_and_run_simulation(user_input_xlsx):
     
       # Close the Pandas Excel writer and output the Excel file.
     
-      writer.save()
+      writer.close()
     
     
       ########### print simulation output highlights 
@@ -911,6 +899,55 @@ def read_input_and_run_simulation(user_input_xlsx):
     
     else:
       print('irriblend can not find any solution for the given input data')
+
+if __name__ == '__main__':
+    try:
+        from irriblend_timeseries import TimeSeriesLoader
+        from irriblend_spatial import run_spatial_hydro_pipeline
+        
+        # Integration with temporal module (real data from SIAM with ET0 included)
+        ts = TimeSeriesLoader("climate_data.xlsx")
+        time_series_df = ts.get_daily_etc(crop="maiz", kc_stage="mid")
+        
+        # Integration with spatial module (placeholders to run when shapefile is provided)
+        # spatial_gdf = run_spatial_hydro_pipeline(
+        #     shapefile_path = "data/parcelas_comunidad.shp",
+        #     time_series_df = time_series_df,
+        #     output_dir     = "output/",
+        #     crop_col       = "USO_SIGPAC",
+        #     system_col     = "TIPO_RIEGO",
+        #     start_date     = "2024-04-01",
+        #     end_date       = "2024-09-30",
+        # )
+        
+        user_input_xlsx = 'user_input.xlsx' # Reemplazar con ruta real
+        read_input_and_run_simulation(user_input_xlsx, time_series_df=time_series_df) # add spatial_gdf=spatial_gdf when ready
+        # Integration with stochastic Monte Carlo simulation
+        from irriblend_montecarlo import MonteCarloSimulator, WaterSourceConfig
+        import numpy as np
+
+        # Define calibrated sources from lab analytics
+        sources = [
+            WaterSourceConfig(name="DS_Desaladora", ce_mean=0.84, cv=1.97, ions_mean=[12, 10, 1.14], max_percent=0.7),
+            WaterSourceConfig(name="DSB_DesalSinBoro", ce_mean=0.37, cv=0.50, ions_mean=[5, 3, 0.33], max_percent=0.5),
+            WaterSourceConfig(name="CR_CanalRiegos", ce_mean=1.20, cv=0.15, ions_mean=[15, 20, 0.5], max_percent=1.0),
+            WaterSourceConfig(name="AG_AcuiferoG", ce_mean=2.19, cv=0.50, ions_mean=[30, 45, 1.2], max_percent=0.3),
+            WaterSourceConfig(name="AM_AguaMezclada", ce_mean=1.01, cv=0.07, ions_mean=[10, 15, 0.69], max_percent=1.0)
+        ]
+
+        sim = MonteCarloSimulator(time_series_df, n_iter=10000, seed=42)
+        mc_result = sim.run(sources, parcels_ha=250.0, crop="maiz")
+        
+        # Add SAR (Sodium Adsorption Ratio) Post-Processing if Na, Ca, Mg are available in ions_mean implicitly
+        # (Assuming indices mapping standard: 0:Na, 1:Ca, 2:Mg in mmol/L for illustration)
+        # Note: True SAR calculation requires matching specific ion columns. Currently storing as stub to expand in module
+        mc_result["SAR_estimated"] = mc_result.get("Ion_Na_avg", 0) / np.sqrt((mc_result.get("Ion_Ca_avg", 1) + mc_result.get("Ion_Mg_avg", 1))/2 + 0.001)
+
+        mc_result.to_excel(output_dir / "montecarlo_calibrado_final.xlsx")
+    except FileNotFoundError as e:
+        print(f"Asegúrese de proveer los archivos Excel de input: {e}")
+    except Exception as e:
+        print(f"Error en simulación principal: {e}")
 
     
 

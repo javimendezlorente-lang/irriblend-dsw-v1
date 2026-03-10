@@ -1,0 +1,9 @@
+pandas>=1.5.0
+numpy>=1.23.0
+scipy>=1.9.0
+matplotlib>=3.6.0
+plotly>=5.11.0
+openpyxl>=3.0.10
+geopandas>=0.12.2
+shapely>=2.0.0
+fiona>=1.8.22
